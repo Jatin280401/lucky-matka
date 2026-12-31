@@ -30,10 +30,10 @@ const Chart = () => {
         </p>
       </div>
 
-      {/* SATTA KING CHART 2026 heading */}
+      {/* SATTA KING YEARLY CHART heading */}
       <div className="bg-primary py-4 text-center">
         <h2 className="text-primary-foreground text-2xl font-black tracking-wide">
-          SATTA KING CHART 2026
+          SATTA KING YEARLY CHART
         </h2>
       </div>
 
@@ -46,7 +46,7 @@ const Chart = () => {
               href={`/chart/${city.slug}`}
               className="bg-yellow-dark hover:bg-yellow text-primary-foreground font-bold text-sm uppercase text-center py-3 px-4 border border-primary-foreground/20 transition-colors"
             >
-              {city.name} SATTA KING CHART 2026
+              {city.name} SATTA KING CHART
             </a>
           ))}
         </div>

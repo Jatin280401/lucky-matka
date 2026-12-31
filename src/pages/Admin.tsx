@@ -15,18 +15,20 @@ import {
   parseTime,
   defaultCities,
   getISTDateParts,
+  CHART_MONTHS,
+  createEmptyYearChart,
+  getAvailableChartYears,
+  getChartDataForYear,
+  setChartDataForYear,
+  YearlyChartData,
 } from "@/lib/data";
 import { useData } from "@/hooks/useData";
 import { supabase } from "@/lib/supabase";
 import { useToast } from "@/hooks/use-toast";
 
-const MONTHS = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
+const MONTHS = CHART_MONTHS;
 
-const createEmptyChartData = (): Record<string, string[]> => {
-  const data: Record<string, string[]> = {};
-  MONTHS.forEach(m => { data[m] = Array.from({length: 31}, () => ""); });
-  return data;
-};
+const createEmptyChartData = (): YearlyChartData => createEmptyYearChart();
 
 const Admin = () => {
   const navigate = useNavigate();
@@ -49,10 +51,10 @@ const Admin = () => {
 
   // ── Yearly Chart Editor State ──
   const [selectedChartCity, setSelectedChartCity] = useState<City | null>(null);
-  const [chartData, setChartData] = useState<Record<string, string[]>>(createEmptyChartData());
+  const [chartData, setChartData] = useState<YearlyChartData>(createEmptyChartData());
   const [chartLoading, setChartLoading] = useState(false);
   const [chartSaving, setChartSaving] = useState(false);
-  const [chartYear, setChartYear] = useState<number>(new Date().getFullYear());
+  const [chartYear, setChartYear] = useState<number>(() => getISTDateParts().year);
 
   const loadYearlyChart = useCallback(async (city: City, year: number) => {
     setSelectedChartCity(city);
@@ -64,7 +66,7 @@ const Admin = () => {
       let rawData = city.chart_data;
 
       // If city doesn't have chart_data in local state, fetch from Supabase cities table
-      if (!rawData && supabase) {
+      if ((!rawData || Object.keys(rawData).length === 0) && supabase) {
         const { data, error } = await supabase
           .from("cities")
           .select("chart_data")
@@ -76,17 +78,7 @@ const Admin = () => {
         }
       }
 
-      if (rawData) {
-        const parsed = typeof rawData === "string" ? JSON.parse(rawData) : rawData;
-        const merged = createEmptyChartData();
-        MONTHS.forEach(m => {
-          if (parsed[m] && Array.isArray(parsed[m])) {
-            merged[m] = parsed[m].map((v: string) => v || "");
-            while (merged[m].length < 31) merged[m].push("");
-          }
-        });
-        setChartData(merged);
-      }
+      setChartData(getChartDataForYear(rawData, year));
     } catch (e) {
       console.error("Failed to load yearly chart:", e);
     } finally {
@@ -108,25 +100,32 @@ const Admin = () => {
 
     setChartSaving(true);
     try {
-      // 1. Update chart_data in Supabase cities table directly
+      // 1. Merge only the selected year into chart_data so other years (e.g. 2026) are never overwritten
+      const latestChartData = setChartDataForYear(
+        selectedChartCity.chart_data,
+        chartYear,
+        chartData
+      );
+
+      // 2. Update chart_data in Supabase cities table directly
       const { error } = await supabase
         .from("cities")
-        .update({ chart_data: chartData })
+        .update({ chart_data: latestChartData })
         .eq("id", selectedChartCity.id);
 
       if (error) throw error;
 
-      // 2. Update local state
+      // 3. Update local state
       const updatedCities = cities.map(c => 
-        c.id === selectedChartCity.id ? { ...c, chart_data: chartData } : c
+        c.id === selectedChartCity.id ? { ...c, chart_data: latestChartData } : c
       );
       setCities(updatedCities);
-      setSelectedChartCity(prev => prev ? { ...prev, chart_data: chartData } : null);
+      setSelectedChartCity(prev => prev ? { ...prev, chart_data: latestChartData } : null);
       localStorage.setItem("satta_cities", JSON.stringify(updatedCities));
 
       toast({
         title: "Chart Saved ✅",
-        description: `${selectedChartCity.name} yearly chart updated successfully in cities table.`,
+        description: `${selectedChartCity.name} ${chartYear} chart updated successfully.`,
       });
     } catch (err: any) {
       toast({
@@ -137,7 +136,7 @@ const Admin = () => {
     } finally {
       setChartSaving(false);
     }
-  }, [selectedChartCity, chartData, cities, toast]);
+  }, [selectedChartCity, chartYear, chartData, cities, toast]);
 
   useEffect(() => {
     const checkAuth = async () => {
@@ -178,7 +177,14 @@ const Admin = () => {
 
   const handleUpdateCity = async (city: City) => {
     // Generate static date representations for the exact moment of saving
-    const { month: currentMonth, dayIdx: currentDayIdx, yesterdayMonth: yestMonth, yesterdayDayIdx: yestDayIdx } = getISTDateParts();
+    const {
+      year: currentYear,
+      month: currentMonth,
+      dayIdx: currentDayIdx,
+      yesterdayYear: yestYear,
+      yesterdayMonth: yestMonth,
+      yesterdayDayIdx: yestDayIdx,
+    } = getISTDateParts();
 
     // Ensure slug matches the name
     const updatedCity: City = {
@@ -186,30 +192,21 @@ const Admin = () => {
       slug: city.name.toLowerCase().trim().replace(/\s+/g, "-"),
     };
 
-    // Ensure chart_data is updated with today's and yesterday's results
-    let cityChart: Record<string, string[]> = updatedCity.chart_data ? { ...updatedCity.chart_data } : {};
-    if (typeof cityChart === 'string') {
-      try { cityChart = JSON.parse(cityChart); } catch (e) { cityChart = {}; }
-    }
+    // Ensure chart_data is updated per-year and month so 2026 data is never overwritten
+    let cityChart = updatedCity.chart_data;
 
-    // 1. Map today's result into history in chart_data
+    // 1. Map today's result into history for currentYear
     if (updatedCity.todayResult && updatedCity.todayResult !== "--") {
-      if (!cityChart[currentMonth]) {
-        cityChart[currentMonth] = Array.from({ length: 31 }, () => "");
-      } else {
-        cityChart[currentMonth] = [...cityChart[currentMonth]];
-      }
-      cityChart[currentMonth][currentDayIdx] = updatedCity.todayResult;
+      const todayYearChart = getChartDataForYear(cityChart, currentYear);
+      todayYearChart[currentMonth][currentDayIdx] = updatedCity.todayResult;
+      cityChart = setChartDataForYear(cityChart, currentYear, todayYearChart);
     }
 
-    // 2. Map yesterday's result into history in chart_data
+    // 2. Map yesterday's result into history for yestYear (e.g. Dec 31, 2026 when saving on Jan 1, 2027)
     if (updatedCity.yesterdayResult && updatedCity.yesterdayResult !== "--") {
-      if (!cityChart[yestMonth]) {
-        cityChart[yestMonth] = Array.from({ length: 31 }, () => "");
-      } else {
-        cityChart[yestMonth] = [...cityChart[yestMonth]];
-      }
-      cityChart[yestMonth][yestDayIdx] = updatedCity.yesterdayResult;
+      const yestYearChart = getChartDataForYear(cityChart, yestYear);
+      yestYearChart[yestMonth][yestDayIdx] = updatedCity.yesterdayResult;
+      cityChart = setChartDataForYear(cityChart, yestYear, yestYearChart);
     }
 
     updatedCity.chart_data = cityChart;
@@ -563,21 +560,18 @@ const Admin = () => {
                   <h3 className="text-primary font-bold text-lg uppercase">
                     {selectedChartCity.name} — Yearly Chart
                   </h3>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => loadYearlyChart(selectedChartCity, chartYear - 1)}
-                      className="bg-secondary border border-border text-foreground px-2 py-1 rounded text-sm font-bold hover:bg-muted"
-                    >
-                      ◀
-                    </button>
-                    <span className="text-foreground font-bold text-lg min-w-[50px] text-center">{chartYear}</span>
-                    <button
-                      onClick={() => loadYearlyChart(selectedChartCity, chartYear + 1)}
-                      className="bg-secondary border border-border text-foreground px-2 py-1 rounded text-sm font-bold hover:bg-muted"
-                    >
-                      ▶
-                    </button>
-                  </div>
+                  <select
+                    aria-label="Select chart year"
+                    value={chartYear}
+                    onChange={(e) => loadYearlyChart(selectedChartCity, Number(e.target.value))}
+                    className="bg-secondary border border-primary text-primary px-3 py-1 rounded text-lg font-bold cursor-pointer outline-none focus:ring-2 focus:ring-primary"
+                  >
+                    {getAvailableChartYears(selectedChartCity.chart_data, getISTDateParts().year).map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <button
                   onClick={handleSaveYearlyChart}

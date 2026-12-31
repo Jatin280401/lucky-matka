@@ -3,17 +3,19 @@ import Navbar from "@/components/Navbar";
 import MarqueeBar from "@/components/MarqueeBar";
 import Footer from "@/components/Footer";
 import { useData } from "@/hooks/useData";
-import { City } from "@/lib/data";
+import {
+  City,
+  CHART_MONTHS,
+  createEmptyYearChart,
+  getAvailableChartYears,
+  getChartDataForYear,
+  getISTDateParts,
+  YearlyChartData,
+} from "@/lib/data";
 import { useState, useEffect } from "react";
 import { supabase } from "@/lib/supabase";
 
-const months = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
-
-const createEmptyData = (): Record<string, string[]> => {
-  const data: Record<string, string[]> = {};
-  months.forEach(m => { data[m] = Array.from({length: 31}, () => ""); });
-  return data;
-};
+const months = CHART_MONTHS;
 
 const normalizeSlug = (s: string): string => {
   const lower = s.toLowerCase().trim();
@@ -26,31 +28,16 @@ const CityChart = () => {
   const { slug } = useParams<{ slug: string }>();
   const { cities } = useData();
   const [cityData, setCityData] = useState<City | null>(null);
-  const [data, setData] = useState<Record<string, string[]>>(createEmptyData());
+  const [data, setData] = useState<YearlyChartData>(createEmptyYearChart());
   const [loading, setLoading] = useState(true);
 
   // Dynamic IST year
-  const currentYear = (() => {
-    const now = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
-    return new Date(now).getFullYear();
-  })();
+  const currentYear = getISTDateParts().year;
+  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
 
   useEffect(() => {
     if (!slug) return;
     const targetSlug = normalizeSlug(slug);
-
-    const applyChartData = (cd: any) => {
-      if (!cd) return;
-      const parsed = typeof cd === "string" ? JSON.parse(cd) : cd;
-      const merged = createEmptyData();
-      months.forEach(m => {
-        if (parsed[m] && Array.isArray(parsed[m])) {
-          merged[m] = parsed[m].map((v: string) => v || "");
-          while (merged[m].length < 31) merged[m].push("");
-        }
-      });
-      setData(merged);
-    };
 
     // 1. Try finding in context cities first
     const found = cities.find(
@@ -59,7 +46,7 @@ const CityChart = () => {
     if (found) {
       setCityData(found);
       if (found.chart_data && Object.keys(found.chart_data).length > 0) {
-        applyChartData(found.chart_data);
+        setData(getChartDataForYear(found.chart_data, selectedYear));
         setLoading(false);
         return;
       }
@@ -79,9 +66,7 @@ const CityChart = () => {
 
         if (cRow && !error) {
           setCityData(cRow as City);
-          if (cRow.chart_data) {
-            applyChartData(cRow.chart_data);
-          }
+          setData(getChartDataForYear(cRow.chart_data, selectedYear));
         }
       } catch (err) {
         console.error("Error fetching city from cities table:", err);
@@ -91,8 +76,9 @@ const CityChart = () => {
     };
 
     fetchCityFromDb();
-  }, [slug, cities]);
+  }, [slug, cities, selectedYear]);
 
+  const availableYears = getAvailableChartYears(cityData?.chart_data, currentYear);
   const cityName = cityData ? cityData.name : (slug ? slug.replace(/-/g, " ") : "Unknown");
 
   return (
@@ -107,10 +93,22 @@ const CityChart = () => {
         </h1>
       </div>
 
-      {/* City chart heading */}
-      <div className="bg-background py-6 text-center">
-        <h2 className="text-foreground text-2xl font-black uppercase tracking-wide">
-          {cityName} YEARLY CHART {currentYear}
+      {/* City chart heading with year dropdown */}
+      <div className="bg-background py-6 text-center px-2">
+        <h2 className="text-foreground text-2xl font-black uppercase tracking-wide flex items-center justify-center flex-wrap gap-2">
+          <span>{cityName} YEARLY CHART</span>
+          <select
+            aria-label="Select chart year"
+            value={selectedYear}
+            onChange={(e) => setSelectedYear(Number(e.target.value))}
+            className="bg-secondary text-primary border border-primary rounded px-3 py-1 text-xl font-black cursor-pointer outline-none focus:ring-2 focus:ring-primary"
+          >
+            {availableYears.map((yr) => (
+              <option key={yr} value={yr}>
+                {yr}
+              </option>
+            ))}
+          </select>
         </h2>
       </div>
 
@@ -120,7 +118,7 @@ const CityChart = () => {
           <thead>
             <tr className="bg-primary">
               <th className="border border-border px-2 py-2 text-primary-foreground font-bold text-xs">
-                {currentYear}
+                {selectedYear}
               </th>
               {months.map((m) => (
                 <th

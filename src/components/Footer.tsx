@@ -1,4 +1,7 @@
+import { getISTDateParts } from "@/lib/data";
+
 const Footer = () => {
+  const currentYear = getISTDateParts().year;
   return (
     <footer>
       {/* Links and copyright */}
@@ -7,7 +10,7 @@ const Footer = () => {
           <a href="/privacy-policy" className="text-primary hover:underline text-sm">Privacy Policy</a>
           <a href="/terms" className="text-primary hover:underline text-sm">Terms & Conditions</a>
         </div>
-        <p className="text-muted-foreground text-sm">©️ 2026 Lucky-Matka All Rights Reserved</p>
+        <p className="text-muted-foreground text-sm">©️ {currentYear} Lucky-Matka All Rights Reserved</p>
       </div>
 
       {/* Disclaimer bar */}

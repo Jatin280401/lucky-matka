@@ -1,5 +1,11 @@
 import { supabase } from "./supabase";
 
+export const CHART_MONTHS = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"] as const;
+export const LEGACY_CHART_YEAR = 2026;
+export const DEFAULT_CHART_YEARS = [2026, 2027] as const;
+
+export type YearlyChartData = Record<string, string[]>;
+
 export type City = {
   id: string;
   name: string;
@@ -10,24 +16,133 @@ export type City = {
   slug: string;
   group: "main" | "secondary";
   order: number;
-  chart_data?: Record<string, string[]>;
+  chart_data?: Record<string, any>;
 };
 
-export function getISTDateParts(): { year: number, month: string, dayIdx: number, yesterdayMonth: string, yesterdayDayIdx: number } {
+export function createEmptyYearChart(): YearlyChartData {
+  const data: YearlyChartData = {};
+  CHART_MONTHS.forEach((m) => {
+    data[m] = Array.from({ length: 31 }, () => "");
+  });
+  return data;
+}
+
+export function parseChartData(raw: unknown): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as Record<string, any>) } : {};
+}
+
+function normalizeYearChart(rawYear: unknown): YearlyChartData {
+  const merged = createEmptyYearChart();
+  if (!rawYear || typeof rawYear !== "object" || Array.isArray(rawYear)) {
+    return merged;
+  }
+  const source = rawYear as Record<string, unknown>;
+  CHART_MONTHS.forEach((m) => {
+    const arr = source[m];
+    if (Array.isArray(arr)) {
+      const normalized = arr.slice(0, 31).map((v) => (v ? String(v) : ""));
+      while (normalized.length < 31) normalized.push("");
+      merged[m] = normalized;
+    }
+  });
+  return merged;
+}
+
+function hasLegacyMonthKeys(parsed: Record<string, any>): boolean {
+  return CHART_MONTHS.some((m) => Array.isArray(parsed[m]));
+}
+
+export function getChartDataForYear(raw: unknown, year: number): YearlyChartData {
+  const parsed = parseChartData(raw);
+  const yearKey = String(year);
+
+  if (parsed[yearKey] && typeof parsed[yearKey] === "object" && !Array.isArray(parsed[yearKey])) {
+    return normalizeYearChart(parsed[yearKey]);
+  }
+
+  // Backward compatibility: existing flat JAN-DEC chart_data belongs to 2026
+  if (year === LEGACY_CHART_YEAR && hasLegacyMonthKeys(parsed)) {
+    return normalizeYearChart(parsed);
+  }
+
+  // Any other year (e.g. 2027) starts completely empty
+  return createEmptyYearChart();
+}
+
+export function setChartDataForYear(
+  raw: unknown,
+  year: number,
+  yearData: YearlyChartData
+): Record<string, YearlyChartData> {
+  const parsed = parseChartData(raw);
+  const result: Record<string, YearlyChartData> = {};
+
+  // Preserve all existing year-keyed entries (e.g. "2026", "2027", ...)
+  Object.keys(parsed).forEach((key) => {
+    if (/^\d{4}$/.test(key) && parsed[key] && typeof parsed[key] === "object" && !Array.isArray(parsed[key])) {
+      result[key] = normalizeYearChart(parsed[key]);
+    }
+  });
+
+  // Migrate legacy flat JAN-DEC data under "2026" without overwriting an existing "2026" entry
+  const legacyKey = String(LEGACY_CHART_YEAR);
+  if (hasLegacyMonthKeys(parsed) && !result[legacyKey]) {
+    result[legacyKey] = normalizeYearChart(parsed);
+  }
+
+  result[String(year)] = normalizeYearChart(yearData);
+  return result;
+}
+
+export function getAvailableChartYears(raw: unknown, currentYear: number): number[] {
+  const parsed = parseChartData(raw);
+  const years = new Set<number>([...DEFAULT_CHART_YEARS, currentYear]);
+  Object.keys(parsed).forEach((key) => {
+    if (/^\d{4}$/.test(key)) {
+      years.add(parseInt(key, 10));
+    }
+  });
+  return Array.from(years).sort((a, b) => a - b);
+}
+
+export function getISTDateParts(): {
+  year: number;
+  month: string;
+  dayIdx: number;
+  yesterdayYear: number;
+  yesterdayMonth: string;
+  yesterdayDayIdx: number;
+} {
   // Use Intl to get IST date to avoid client timezone inconsistencies
   const now = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
   const istDate = new Date(now);
   const currentYear = istDate.getFullYear();
-  const months = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
-  const currentMonth = months[istDate.getMonth()];
+  const currentMonth = CHART_MONTHS[istDate.getMonth()];
   const currentDayIdx = istDate.getDate() - 1;
 
   const yesterday = new Date(istDate);
   yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayMonth = months[yesterday.getMonth()];
+  const yesterdayYear = yesterday.getFullYear();
+  const yesterdayMonth = CHART_MONTHS[yesterday.getMonth()];
   const yesterdayDayIdx = yesterday.getDate() - 1;
 
-  return { year: currentYear, month: currentMonth, dayIdx: currentDayIdx, yesterdayMonth, yesterdayDayIdx };
+  return {
+    year: currentYear,
+    month: currentMonth,
+    dayIdx: currentDayIdx,
+    yesterdayYear,
+    yesterdayMonth,
+    yesterdayDayIdx,
+  };
 }
 
 // Added helper to compute minutes for time sorting
